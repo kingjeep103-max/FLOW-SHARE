@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import {
   Workflow,
   Search,
@@ -47,8 +47,9 @@ import {
 } from 'lucide-react';
 import AuthModal from './src/components/AuthModal.jsx';
 import ProtectedRoute from './src/components/ProtectedRoute.jsx';
+import AdminPage from './src/components/AdminPage.jsx';
 import { useAuth } from './src/context/AuthContext.jsx';
-import { getUserDisplayName } from './src/lib/supabase.js';
+import { supabase, getUserDisplayName } from './src/lib/supabase.js';
 
 /**
  * 8개 실무 자동화 프로세스 초기 데이터셋
@@ -424,11 +425,12 @@ export default function App() {
     if (typeof window !== 'undefined') {
       if (window.location.hash === '#explore') return 'explore';
       if (window.location.hash === '#mypage') return 'mypage';
+      if (window.location.hash === '#admin') return 'admin';
     }
     return 'home';
   };
 
-  const [currentPage, setCurrentPage] = useState(getInitialPage); // 'home' | 'explore' | 'mypage'
+  const [currentPage, setCurrentPage] = useState(getInitialPage); // 'home' | 'explore' | 'mypage' | 'admin'
   const [flows, setFlows] = useState(INITIAL_FLOWS);
   const [likedIds, setLikedIds] = useState(() => new Set(['flow-1', 'flow-6']));
   const [selectedFlowId, setSelectedFlowId] = useState(null);
@@ -439,6 +441,7 @@ export default function App() {
   const {
     user: authUser,
     isAuthenticated,
+    isAdmin,
     isLoading: isAuthLoading,
     displayName: userDisplayName,
     signOut,
@@ -549,6 +552,8 @@ export default function App() {
         setCurrentPage('explore');
       } else if (window.location.hash === '#mypage') {
         setCurrentPage('mypage');
+      } else if (window.location.hash === '#admin') {
+        setCurrentPage('admin');
       } else if (window.location.hash === '#home' || window.location.hash === '') {
         setCurrentPage('home');
       }
@@ -556,6 +561,64 @@ export default function App() {
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
+
+  // Supabase DB에서 공개 프로세스 및 댓글 실시간 불러오기
+  const fetchFlowsFromSupabase = useCallback(async () => {
+    if (!supabase) return;
+    try {
+      const [flowsRes, commentsRes] = await Promise.all([
+        supabase
+          .from('flows')
+          .select('*')
+          .eq('is_published', true)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('flow_comments')
+          .select('id, flow_id, author, content, created_at')
+          .order('created_at', { ascending: true })
+      ]);
+
+      if (flowsRes.error || !flowsRes.data) return;
+
+      const commentsByFlow = {};
+      (commentsRes.data || []).forEach((c) => {
+        if (!commentsByFlow[c.flow_id]) commentsByFlow[c.flow_id] = [];
+        commentsByFlow[c.flow_id].push({
+          id: c.id,
+          author: c.author,
+          content: c.content,
+          createdAt: (c.created_at || '').slice(0, 10)
+        });
+      });
+
+      const mapped = flowsRes.data.map((row) => ({
+        id: row.id,
+        title: row.title,
+        summary: row.summary || '',
+        category: row.category,
+        difficulty: row.difficulty,
+        copyCount: row.copy_count ?? 0,
+        likeCount: row.like_count ?? 0,
+        author: row.author,
+        authorId: row.author_id || null,
+        createdAt: (row.created_at || '').slice(0, 10),
+        actionTags: Array.isArray(row.action_tags) ? row.action_tags : [],
+        prerequisites: row.prerequisites || '',
+        stepsGuide: Array.isArray(row.steps_guide) ? row.steps_guide : [],
+        variablesGuide: row.variables_guide || '',
+        robinScript: row.robin_script,
+        comments: commentsByFlow[row.id] || []
+      }));
+
+      setFlows(mapped);
+    } catch {
+      // 오프라인 또는 미설정 시 초기 샘플 데이터 유지
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchFlowsFromSupabase();
+  }, [fetchFlowsFromSupabase]);
 
   // 모달이 닫히거나 다른 프로세스를 열 때 모달 내 영상 토글 초기화
   useEffect(() => {
@@ -687,6 +750,15 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const navigateToAdmin = () => {
+    setMobileMenuOpen(false);
+    setCurrentPage('admin');
+    if (typeof window !== 'undefined') {
+      window.history.replaceState(null, '', '#admin');
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   // 랜딩페이지 퀵 검색 제출 -> 탐색 페이지로 쿼리 전달하며 이동
   const handleHeroSearchSubmit = (e) => {
     e.preventDefault();
@@ -732,15 +804,50 @@ export default function App() {
     showToast(isLiked ? '저장(좋아요)을 취소했습니다.' : '내 보관함(좋아요)에 저장되었습니다.');
   };
 
-  // 댓글 추가 핸들러
-  const handleAddComment = (e) => {
+  // 댓글 추가 핸들러 (Supabase DB 연동)
+  const handleAddComment = async (e) => {
     e.preventDefault();
     if (!selectedFlow || !commentContent.trim()) return;
+
+    const authorName = commentAuthor.trim() || userDisplayName || '익명사용자';
+    const contentText = commentContent.trim();
+
+    if (supabase && !isAuthenticated) {
+      showToast('댓글 작성은 로그인 후 이용할 수 있습니다.');
+      openAuthModal('login');
+      return;
+    }
+
+    let insertedId = `c-${Date.now()}`;
+    let createdDate = new Date().toISOString().slice(0, 10);
+
+    if (supabase && authUser) {
+      const { data, error } = await supabase
+        .from('flow_comments')
+        .insert({
+          flow_id: selectedFlow.id,
+          author: authorName,
+          author_id: authUser.id,
+          content: contentText
+        })
+        .select('id, created_at')
+        .single();
+
+      if (error) {
+        showToast(`댓글 저장 중 오류가 발생했습니다: ${error.message}`);
+        return;
+      }
+      if (data) {
+        insertedId = data.id;
+        createdDate = (data.created_at || createdDate).slice(0, 10);
+      }
+    }
+
     const newComment = {
-      id: `c-${Date.now()}`,
-      author: commentAuthor.trim() || userDisplayName || '익명사용자',
-      content: commentContent.trim(),
-      createdAt: new Date().toISOString().slice(0, 10)
+      id: insertedId,
+      author: authorName,
+      content: contentText,
+      createdAt: createdDate
     };
     setFlows((prev) =>
       prev.map((item) =>
@@ -753,8 +860,8 @@ export default function App() {
     showToast('댓글이 등록되었습니다.');
   };
 
-  // 새 프로세스 등록 핸들러 -> 전역 상태 추가 후 탐색 페이지로 이동
-  const handleRegisterSubmit = (e) => {
+  // 새 프로세스 등록 핸들러 -> Supabase DB 저장 후 탐색 페이지로 이동
+  const handleRegisterSubmit = async (e) => {
     e.preventDefault();
     if (!newFlow.title.trim() || !newFlow.robinScript.trim() || !newFlow.securityConfirmed) {
       return;
@@ -764,25 +871,70 @@ export default function App() {
       .map((line) => line.trim())
       .filter(Boolean);
 
+    const finalSummary =
+      newFlow.summary.trim() || '커뮤니티 사용자가 공유한 실무 자동화 프로세스입니다.';
+    const finalAuthor = userDisplayName || '나(방금 등록)';
+    const finalTags = [newFlow.category.split('/')[0], '신규등록'];
+    const finalPrereq = newFlow.prerequisites.trim() || '별도 사전 준비물이 없습니다.';
+    const finalSteps =
+      parsedSteps.length > 0
+        ? parsedSteps
+        : ['Power Automate Desktop에서 새 흐름을 만들고 아래 코드를 Ctrl+V로 붙여넣어 실행하세요.'];
+    const finalVars =
+      newFlow.variablesGuide.trim() || '코드 상단의 폴더 경로 및 변수를 본인 PC 환경에 맞게 확인해 주세요.';
+    const finalScript = newFlow.robinScript.trim();
+
+    let createdId = `flow-${Date.now()}`;
+    let createdAtStr = new Date().toISOString().slice(0, 10);
+
+    if (supabase && authUser) {
+      const { data, error } = await supabase
+        .from('flows')
+        .insert({
+          title: newFlow.title.trim(),
+          summary: finalSummary,
+          category: newFlow.category,
+          difficulty: newFlow.difficulty,
+          copy_count: 0,
+          like_count: 1,
+          author: finalAuthor,
+          author_id: authUser.id,
+          action_tags: finalTags,
+          prerequisites: finalPrereq,
+          steps_guide: finalSteps,
+          variables_guide: finalVars,
+          robin_script: finalScript,
+          is_published: true
+        })
+        .select('id, created_at')
+        .single();
+
+      if (error) {
+        showToast(`프로세스 DB 저장 실패: ${error.message}`);
+        return;
+      }
+      if (data) {
+        createdId = data.id;
+        createdAtStr = (data.created_at || createdAtStr).slice(0, 10);
+      }
+    }
+
     const createdFlow = {
-      id: `flow-${Date.now()}`,
+      id: createdId,
       title: newFlow.title.trim(),
-      summary: newFlow.summary.trim() || '커뮤니티 사용자가 공유한 실무 자동화 프로세스입니다.',
+      summary: finalSummary,
       category: newFlow.category,
       difficulty: newFlow.difficulty,
       copyCount: 0,
       likeCount: 1,
-      author: userDisplayName || '나(방금 등록)',
-      createdAt: new Date().toISOString().slice(0, 10),
-      actionTags: [newFlow.category.split('/')[0], '신규등록'],
-      prerequisites: newFlow.prerequisites.trim() || '별도 사전 준비물이 없습니다.',
-      stepsGuide:
-        parsedSteps.length > 0
-          ? parsedSteps
-          : ['Power Automate Desktop에서 새 흐름을 만들고 아래 코드를 Ctrl+V로 붙여넣어 실행하세요.'],
-      variablesGuide:
-        newFlow.variablesGuide.trim() || '코드 상단의 폴더 경로 및 변수를 본인 PC 환경에 맞게 확인해 주세요.',
-      robinScript: newFlow.robinScript.trim(),
+      author: finalAuthor,
+      authorId: authUser?.id || null,
+      createdAt: createdAtStr,
+      actionTags: finalTags,
+      prerequisites: finalPrereq,
+      stepsGuide: finalSteps,
+      variablesGuide: finalVars,
+      robinScript: finalScript,
       comments: []
     };
 
@@ -836,9 +988,22 @@ export default function App() {
     }, 420);
   };
 
-  const handleWaitlistSubmit = (e) => {
+  const handleWaitlistSubmit = async (e) => {
     e.preventDefault();
     if (!waitlistEmail.trim()) return;
+
+    if (supabase) {
+      const { error } = await supabase.from('ai_waitlist').insert({
+        email: waitlistEmail.trim(),
+        idea: waitlistIdea.trim(),
+        user_id: authUser?.id || null
+      });
+      if (error) {
+        showToast(`알림 신청 저장 중 오류가 발생했습니다: ${error.message}`);
+        return;
+      }
+    }
+
     setWaitlistSubmitted(true);
     showToast('AI 빌더 출시 알림 신청이 완료되었습니다!');
   };
@@ -900,6 +1065,16 @@ export default function App() {
   // === 5. 페이지별 본문 렌더링 ===
   const renderPageContent = () => {
     switch (currentPage) {
+      case 'admin':
+        return (
+          <AdminPage
+            onRequireAuth={openAuthModal}
+            onGoHome={() => navigateToHome()}
+            onFlowsChanged={fetchFlowsFromSupabase}
+            showToast={showToast}
+          />
+        );
+
       case 'mypage': {
         const savedFlows = flows.filter((f) => likedIds.has(f.id));
         const myFlows = flows.filter(
@@ -2208,6 +2383,18 @@ export default function App() {
               )}
               <span>마이페이지</span>
             </button>
+            <button
+              onClick={navigateToAdmin}
+              className={`px-3.5 py-2 rounded-xl transition-colors flex items-center gap-1.5 ${currentPage === 'admin'
+                ? 'bg-indigo-50 text-indigo-700'
+                : isAdmin
+                  ? 'text-indigo-700 hover:bg-indigo-50/70'
+                  : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
+                }`}
+            >
+              <ShieldCheck className={`w-3.5 h-3.5 ${isAdmin ? 'text-indigo-600' : 'text-slate-400'}`} />
+              <span>관리자</span>
+            </button>
           </nav>
 
           {/* 우측 CTA 및 모바일 햄버거 버튼 */}
@@ -2321,6 +2508,19 @@ export default function App() {
               {!isAuthenticated && (
                 <span className="text-[11px] text-slate-400 font-medium">로그인 필요</span>
               )}
+            </button>
+            <button
+              onClick={navigateToAdmin}
+              className={`flex items-center justify-between w-full text-left px-3 py-2.5 rounded-xl text-sm font-semibold ${currentPage === 'admin' ? 'bg-indigo-50 text-indigo-700' : 'text-slate-700'
+                }`}
+            >
+              <span className="flex items-center gap-2">
+                <ShieldCheck className={`w-4 h-4 ${isAdmin ? 'text-indigo-600' : 'text-slate-400'}`} />
+                관리자 페이지
+              </span>
+              <span className="text-[11px] text-slate-400 font-medium">
+                {isAdmin ? 'Admin' : '권한 필요'}
+              </span>
             </button>
             <button
               onClick={handleOpenRegister}

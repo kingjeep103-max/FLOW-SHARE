@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   supabase,
   isSupabaseConfigured,
@@ -11,7 +11,36 @@ export function AuthProvider({ children }) {
   const [session, setSession] = useState(null);
   const [user, setUser] = useState(null);
   const [claims, setClaims] = useState(null);
+  const [profile, setProfile] = useState(null);
   const [isLoading, setIsLoading] = useState(Boolean(supabase));
+  const [isProfileLoading, setIsProfileLoading] = useState(false);
+
+  const fetchProfile = useCallback(async (userId) => {
+    if (!supabase || !userId) {
+      setProfile(null);
+      return null;
+    }
+    setIsProfileLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id, email, nickname, role, created_at')
+        .eq('id', userId)
+        .maybeSingle();
+
+      if (!error && data) {
+        setProfile(data);
+        return data;
+      }
+      setProfile(null);
+      return null;
+    } catch {
+      setProfile(null);
+      return null;
+    } finally {
+      setIsProfileLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!supabase) {
@@ -23,7 +52,6 @@ export function AuthProvider({ children }) {
 
     async function verifyInitialAuth() {
       try {
-        // Verify JWT signature/claims via getClaims() rather than blindly trusting local session storage
         const [claimsRes, sessionRes] = await Promise.all([
           typeof supabase.auth.getClaims === 'function'
             ? supabase.auth.getClaims().catch(() => ({ data: null, error: null }))
@@ -41,7 +69,6 @@ export function AuthProvider({ children }) {
           setSession(currentSession);
           setUser(currentSession.user);
         } else if (currentSession?.access_token) {
-          // Fallback to server-verified getUser() when getClaims() returns no claims
           const { data: userData, error: userError } = await supabase.auth.getUser();
           if (!isMounted) return;
           if (!userError && userData?.user) {
@@ -78,6 +105,7 @@ export function AuthProvider({ children }) {
         setSession(null);
         setUser(null);
         setClaims(null);
+        setProfile(null);
       } else {
         setSession(nextSession);
         setUser(nextSession.user ?? null);
@@ -91,29 +119,54 @@ export function AuthProvider({ children }) {
     };
   }, []);
 
-  const signOut = async () => {
+  useEffect(() => {
+    if (user?.id) {
+      fetchProfile(user.id);
+    } else {
+      setProfile(null);
+    }
+  }, [user?.id, fetchProfile]);
+
+  const signOut = useCallback(async () => {
     if (!supabase) return { error: null };
     const result = await supabase.auth.signOut();
     if (!result.error) {
       setSession(null);
       setUser(null);
       setClaims(null);
+      setProfile(null);
     }
     return result;
-  };
+  }, []);
+
+  const refreshProfile = useCallback(async () => {
+    if (!user?.id) return null;
+    return fetchProfile(user.id);
+  }, [user?.id, fetchProfile]);
+
+  const role =
+    profile?.role ||
+    user?.app_metadata?.role ||
+    claims?.app_metadata?.role ||
+    'member';
 
   const value = useMemo(
     () => ({
       session,
       user,
       claims,
+      profile,
+      role,
+      isAdmin: Boolean(user) && role === 'admin',
       isAuthenticated: Boolean(user),
       isLoading,
+      isProfileLoading,
       isConfigured: isSupabaseConfigured,
-      displayName: getUserDisplayName(user),
+      displayName: profile?.nickname?.trim() || getUserDisplayName(user),
       signOut,
+      refreshProfile,
     }),
-    [session, user, claims, isLoading]
+    [session, user, claims, profile, role, isLoading, isProfileLoading, signOut, refreshProfile]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
