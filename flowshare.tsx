@@ -37,8 +37,18 @@ import {
   PlayCircle,
   ExternalLink,
   Upload,
-  Film
+  Film,
+  LogIn,
+  LogOut,
+  User,
+  UserPlus,
+  Lock,
+  ShieldCheck
 } from 'lucide-react';
+import AuthModal from './src/components/AuthModal.jsx';
+import ProtectedRoute from './src/components/ProtectedRoute.jsx';
+import { useAuth } from './src/context/AuthContext.jsx';
+import { getUserDisplayName } from './src/lib/supabase.js';
 
 /**
  * 8개 실무 자동화 프로세스 초기 데이터셋
@@ -411,18 +421,72 @@ END`
 export default function App() {
   // === 1. 라우팅 및 전역 상태 ===
   const getInitialPage = () => {
-    if (typeof window !== 'undefined' && window.location.hash === '#explore') {
-      return 'explore';
+    if (typeof window !== 'undefined') {
+      if (window.location.hash === '#explore') return 'explore';
+      if (window.location.hash === '#mypage') return 'mypage';
     }
     return 'home';
   };
 
-  const [currentPage, setCurrentPage] = useState(getInitialPage); // 'home' | 'explore'
+  const [currentPage, setCurrentPage] = useState(getInitialPage); // 'home' | 'explore' | 'mypage'
   const [flows, setFlows] = useState(INITIAL_FLOWS);
   const [likedIds, setLikedIds] = useState(() => new Set(['flow-1', 'flow-6']));
   const [selectedFlowId, setSelectedFlowId] = useState(null);
   const [isRegisterOpen, setIsRegisterOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Supabase 인증 컨텍스트 (JWT getClaims 검증 + onAuthStateChange 실시간 동기화)
+  const {
+    user: authUser,
+    isAuthenticated,
+    isLoading: isAuthLoading,
+    displayName: userDisplayName,
+    signOut,
+  } = useAuth();
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState('login'); // 'login' | 'signup'
+  const [pendingAction, setPendingAction] = useState(null); // null | 'register'
+
+  const openAuthModal = (mode = 'login') => {
+    setMobileMenuOpen(false);
+    setAuthModalMode(mode);
+    setAuthModalOpen(true);
+  };
+
+  // 로그인 보호 액션: 프로세스 등록은 인증된 회원만 가능
+  const handleOpenRegister = () => {
+    setMobileMenuOpen(false);
+    if (!isAuthenticated) {
+      setPendingAction('register');
+      showToast('프로세스 등록은 로그인 후 이용할 수 있습니다.');
+      openAuthModal('login');
+      return;
+    }
+    setIsRegisterOpen(true);
+  };
+
+  const handleAuthSuccess = ({ type, user }) => {
+    const displayName = getUserDisplayName(user);
+    if (type === 'signup') {
+      showToast(`${displayName}님, 회원가입을 환영합니다!`);
+    } else {
+      showToast(`${displayName}님, 다시 오신 것을 환영합니다!`);
+    }
+    if (pendingAction === 'register') {
+      setPendingAction(null);
+      setIsRegisterOpen(true);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setMobileMenuOpen(false);
+    const { error } = await signOut();
+    if (error) {
+      showToast('로그아웃 중 오류가 발생했습니다. 다시 시도해 주세요.');
+      return;
+    }
+    showToast('안전하게 로그아웃되었습니다.');
+  };
 
   // 토스트 알림 상태
   const [toast, setToast] = useState({ visible: false, message: '' });
@@ -483,6 +547,8 @@ export default function App() {
     const handleHashChange = () => {
       if (window.location.hash === '#explore') {
         setCurrentPage('explore');
+      } else if (window.location.hash === '#mypage') {
+        setCurrentPage('mypage');
       } else if (window.location.hash === '#home' || window.location.hash === '') {
         setCurrentPage('home');
       }
@@ -612,6 +678,15 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const navigateToMyPage = () => {
+    setMobileMenuOpen(false);
+    setCurrentPage('mypage');
+    if (typeof window !== 'undefined') {
+      window.history.replaceState(null, '', '#mypage');
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   // 랜딩페이지 퀵 검색 제출 -> 탐색 페이지로 쿼리 전달하며 이동
   const handleHeroSearchSubmit = (e) => {
     e.preventDefault();
@@ -663,7 +738,7 @@ export default function App() {
     if (!selectedFlow || !commentContent.trim()) return;
     const newComment = {
       id: `c-${Date.now()}`,
-      author: commentAuthor.trim() || '익명사용자',
+      author: commentAuthor.trim() || userDisplayName || '익명사용자',
       content: commentContent.trim(),
       createdAt: new Date().toISOString().slice(0, 10)
     };
@@ -697,7 +772,7 @@ export default function App() {
       difficulty: newFlow.difficulty,
       copyCount: 0,
       likeCount: 1,
-      author: '나(방금 등록)',
+      author: userDisplayName || '나(방금 등록)',
       createdAt: new Date().toISOString().slice(0, 10),
       actionTags: [newFlow.category.split('/')[0], '신규등록'],
       prerequisites: newFlow.prerequisites.trim() || '별도 사전 준비물이 없습니다.',
@@ -825,6 +900,153 @@ export default function App() {
   // === 5. 페이지별 본문 렌더링 ===
   const renderPageContent = () => {
     switch (currentPage) {
+      case 'mypage': {
+        const savedFlows = flows.filter((f) => likedIds.has(f.id));
+        const myFlows = flows.filter(
+          (f) => userDisplayName && f.author === userDisplayName
+        );
+        const joinedDate = authUser?.created_at
+          ? new Date(authUser.created_at).toLocaleDateString('ko-KR')
+          : '-';
+
+        return (
+          <ProtectedRoute
+            title="마이페이지는 로그인 후 이용할 수 있습니다"
+            description="저장한 자동화 레시피, 내가 등록한 프로세스, 계정 정보를 확인하려면 Supabase 계정으로 로그인해 주세요."
+            onRequireAuth={openAuthModal}
+            onGoHome={() => navigateToHome()}
+          >
+            <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14 space-y-8">
+              {/* 회원 프로필 요약 카드 */}
+              <section className="bg-white rounded-3xl border border-slate-200/90 shadow-sm p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+                <div className="flex items-center gap-4">
+                  <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white text-2xl font-extrabold flex items-center justify-center shadow-md shrink-0">
+                    {userDisplayName.slice(0, 1).toUpperCase()}
+                  </div>
+                  <div>
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold mb-1.5">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      Supabase 인증 회원
+                    </div>
+                    <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+                      {userDisplayName}님의 마이페이지
+                    </h1>
+                    <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+                      {authUser?.email} · 가입일 {joinedDate}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    onClick={handleOpenRegister}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm transition-colors"
+                  >
+                    <Plus className="w-4 h-4" />
+                    새 프로세스 등록
+                  </button>
+                  <button
+                    onClick={handleSignOut}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold transition-colors"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    로그아웃
+                  </button>
+                </div>
+              </section>
+
+              {/* 저장한 프로세스 목록 */}
+              <section className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                    <Heart className="w-5 h-5 text-rose-500 fill-rose-500" />
+                    내가 저장한 프로세스 ({savedFlows.length})
+                  </h2>
+                  <button
+                    onClick={() => navigateToExplorer()}
+                    className="text-xs font-semibold text-blue-600 hover:underline"
+                  >
+                    전체 레시피 탐색 →
+                  </button>
+                </div>
+                {savedFlows.length === 0 ? (
+                  <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500">
+                    아직 저장한 프로세스가 없습니다. 마음에 드는 레시피에 하트(♥)를 눌러 보관해 보세요.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                    {savedFlows.map((flow) => (
+                      <div
+                        key={flow.id}
+                        onClick={() => setSelectedFlowId(flow.id)}
+                        className="bg-white rounded-2xl p-5 border border-slate-200 hover:border-blue-300 hover:shadow-md transition-all cursor-pointer flex flex-col justify-between"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2 mb-2.5">
+                            <span className="px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs font-semibold">
+                              {flow.category}
+                            </span>
+                            <span className="text-xs text-slate-400">{flow.difficulty}</span>
+                          </div>
+                          <h3 className="text-base font-bold text-slate-900 mb-1.5">{flow.title}</h3>
+                          <p className="text-xs text-slate-600 line-clamp-2">{flow.summary}</p>
+                        </div>
+                        <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+                          <span>by {flow.author}</span>
+                          <span className="inline-flex items-center gap-1">
+                            <Copy className="w-3.5 h-3.5" /> {flow.copyCount}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* 내가 등록한 프로세스 목록 */}
+              <section className="space-y-4">
+                <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                  <Layers className="w-5 h-5 text-blue-600" />
+                  내가 공유한 프로세스 ({myFlows.length})
+                </h2>
+                {myFlows.length === 0 ? (
+                  <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
+                    <p className="text-sm text-slate-600 font-medium">
+                      아직 공유한 자동화 프로세스가 없습니다.
+                    </p>
+                    <button
+                      onClick={handleOpenRegister}
+                      className="mt-3 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold transition-colors"
+                    >
+                      <Plus className="w-4 h-4" />
+                      첫 자동화 레시피 등록하기
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                    {myFlows.map((flow) => (
+                      <div
+                        key={flow.id}
+                        onClick={() => setSelectedFlowId(flow.id)}
+                        className="bg-white rounded-2xl p-5 border border-slate-200 hover:border-blue-300 hover:shadow-md transition-all cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <span className="px-2.5 py-0.5 rounded-md bg-blue-50 text-blue-700 text-xs font-semibold">
+                            {flow.category}
+                          </span>
+                          <span className="text-xs text-slate-400">{flow.createdAt}</span>
+                        </div>
+                        <h3 className="text-base font-bold text-slate-900 mb-1">{flow.title}</h3>
+                        <p className="text-xs text-slate-600 line-clamp-2">{flow.summary}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </main>
+          </ProtectedRoute>
+        );
+      }
+
       case 'explore':
         return (
           <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
@@ -843,7 +1065,7 @@ export default function App() {
                 </p>
               </div>
               <button
-                onClick={() => setIsRegisterOpen(true)}
+                onClick={handleOpenRegister}
                 className="self-start md:self-auto inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm transition-colors"
               >
                 <Plus className="w-4 h-4" />
@@ -1972,12 +2194,67 @@ export default function App() {
                 Coming Soon
               </span>
             </button>
+            <button
+              onClick={navigateToMyPage}
+              className={`px-3.5 py-2 rounded-xl transition-colors flex items-center gap-1.5 ${currentPage === 'mypage'
+                ? 'bg-blue-50 text-blue-700'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                }`}
+            >
+              {isAuthenticated ? (
+                <User className="w-3.5 h-3.5 text-blue-600" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-slate-400" />
+              )}
+              <span>마이페이지</span>
+            </button>
           </nav>
 
           {/* 우측 CTA 및 모바일 햄버거 버튼 */}
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
+            {!isAuthLoading && (
+              authUser ? (
+                <div className="hidden md:flex items-center gap-2">
+                  <button
+                    onClick={navigateToMyPage}
+                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-blue-50 border border-slate-200/80 text-xs font-semibold text-slate-700 hover:text-blue-700 transition-colors"
+                    title={`${authUser.email || userDisplayName} · 마이페이지 이동`}
+                  >
+                    <span className="w-6 h-6 rounded-full bg-gradient-to-br from-blue-600 to-indigo-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                      {userDisplayName.slice(0, 1).toUpperCase()}
+                    </span>
+                    <span className="max-w-[110px] truncate">{userDisplayName}</span>
+                  </button>
+                  <button
+                    onClick={handleSignOut}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 text-xs font-semibold transition-colors"
+                    title="로그아웃"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    로그아웃
+                  </button>
+                </div>
+              ) : (
+                <div className="hidden md:flex items-center gap-1.5">
+                  <button
+                    onClick={() => openAuthModal('login')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-slate-700 hover:text-blue-700 hover:bg-blue-50 text-sm font-semibold transition-colors"
+                  >
+                    <LogIn className="w-4 h-4" />
+                    로그인
+                  </button>
+                  <button
+                    onClick={() => openAuthModal('signup')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold transition-colors"
+                  >
+                    <UserPlus className="w-4 h-4 text-blue-600" />
+                    회원가입
+                  </button>
+                </div>
+              )
+            )}
             <button
-              onClick={() => setIsRegisterOpen(true)}
+              onClick={handleOpenRegister}
               className="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm transition-all active:scale-[0.98]"
             >
               <Plus className="w-4 h-4" />
@@ -2029,15 +2306,70 @@ export default function App() {
               </span>
             </button>
             <button
-              onClick={() => {
-                setMobileMenuOpen(false);
-                setIsRegisterOpen(true);
-              }}
+              onClick={navigateToMyPage}
+              className={`flex items-center justify-between w-full text-left px-3 py-2.5 rounded-xl text-sm font-semibold ${currentPage === 'mypage' ? 'bg-blue-50 text-blue-700' : 'text-slate-700'
+                }`}
+            >
+              <span className="flex items-center gap-2">
+                {isAuthenticated ? (
+                  <User className="w-4 h-4 text-blue-600" />
+                ) : (
+                  <Lock className="w-4 h-4 text-slate-400" />
+                )}
+                마이페이지
+              </span>
+              {!isAuthenticated && (
+                <span className="text-[11px] text-slate-400 font-medium">로그인 필요</span>
+              )}
+            </button>
+            <button
+              onClick={handleOpenRegister}
               className="w-full mt-2 flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-semibold"
             >
               <Plus className="w-4 h-4" />
               프로세스 등록
             </button>
+            {!isAuthLoading && (
+              <div className="pt-2 mt-2 border-t border-slate-100">
+                {authUser ? (
+                  <div className="flex items-center justify-between gap-2 px-2 py-1.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-7 h-7 rounded-full bg-gradient-to-br from-blue-600 to-indigo-600 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                        {userDisplayName.slice(0, 1).toUpperCase()}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-slate-800 truncate">{userDisplayName}</p>
+                        <p className="text-[11px] text-slate-500 truncate">{authUser.email}</p>
+                      </div>
+                    </div>
+                    <button
+                      onClick={handleSignOut}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 shrink-0"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      로그아웃
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      onClick={() => openAuthModal('login')}
+                      className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 text-sm font-semibold"
+                    >
+                      <LogIn className="w-4 h-4" />
+                      로그인
+                    </button>
+                    <button
+                      onClick={() => openAuthModal('signup')}
+                      className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold"
+                    >
+                      <UserPlus className="w-4 h-4" />
+                      회원가입
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </header>
@@ -2283,7 +2615,7 @@ export default function App() {
                       type="text"
                       value={commentAuthor}
                       onChange={(e) => setCommentAuthor(e.target.value)}
-                      placeholder="닉네임 (선택)"
+                      placeholder={userDisplayName ? `${userDisplayName} (기본)` : '닉네임 (선택)'}
                       className="sm:w-32 px-3 py-2 rounded-xl border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
                     />
                     <input
@@ -2514,6 +2846,17 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* === 공유 모달 3: Supabase 로그인 / 회원가입 모달 === */}
+      <AuthModal
+        isOpen={authModalOpen}
+        initialMode={authModalMode}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setPendingAction(null);
+        }}
+        onAuthSuccess={handleAuthSuccess}
+      />
 
       {/* === 하단 토스트 알림 === */}
       {toast.visible && (
