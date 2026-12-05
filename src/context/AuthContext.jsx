@@ -14,6 +14,7 @@ export function AuthProvider({ children }) {
   const [profile, setProfile] = useState(null);
   const [isLoading, setIsLoading] = useState(Boolean(supabase));
   const [isProfileLoading, setIsProfileLoading] = useState(false);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
 
   const fetchProfile = useCallback(async (userId) => {
     if (!supabase || !userId) {
@@ -101,11 +102,15 @@ export function AuthProvider({ children }) {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!isMounted) return;
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecovery(true);
+      }
       if (event === 'SIGNED_OUT' || !nextSession) {
         setSession(null);
         setUser(null);
         setClaims(null);
         setProfile(null);
+        setIsPasswordRecovery(false);
       } else {
         setSession(nextSession);
         setUser(nextSession.user ?? null);
@@ -144,6 +149,10 @@ export function AuthProvider({ children }) {
     return fetchProfile(user.id);
   }, [user?.id, fetchProfile]);
 
+  const clearPasswordRecovery = useCallback(() => {
+    setIsPasswordRecovery(false);
+  }, []);
+
   const role =
     profile?.role ||
     user?.app_metadata?.role ||
@@ -161,12 +170,14 @@ export function AuthProvider({ children }) {
       isAuthenticated: Boolean(user),
       isLoading,
       isProfileLoading,
+      isPasswordRecovery,
       isConfigured: isSupabaseConfigured,
       displayName: profile?.nickname?.trim() || getUserDisplayName(user),
       signOut,
       refreshProfile,
+      clearPasswordRecovery,
     }),
-    [session, user, claims, profile, role, isLoading, isProfileLoading, signOut, refreshProfile]
+    [session, user, claims, profile, role, isLoading, isProfileLoading, isPasswordRecovery, signOut, refreshProfile, clearPasswordRecovery]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

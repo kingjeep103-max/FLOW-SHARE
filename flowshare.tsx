@@ -443,8 +443,10 @@ export default function App() {
     isAuthenticated,
     isAdmin,
     isLoading: isAuthLoading,
+    isPasswordRecovery,
     displayName: userDisplayName,
     signOut,
+    clearPasswordRecovery,
   } = useAuth();
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState('login'); // 'login' | 'signup'
@@ -470,6 +472,11 @@ export default function App() {
 
   const handleAuthSuccess = ({ type, user }) => {
     const displayName = getUserDisplayName(user);
+    if (type === 'password-updated') {
+      clearPasswordRecovery();
+      showToast('새 비밀번호가 저장되었습니다! 이제 관리자 페이지도 바로 이용하실 수 있습니다.');
+      return;
+    }
     if (type === 'signup') {
       showToast(`${displayName}님, 회원가입을 환영합니다!`);
     } else {
@@ -480,6 +487,29 @@ export default function App() {
       setIsRegisterOpen(true);
     }
   };
+
+  // 비밀번호 재설정 링크로 돌아온 경우 새 비밀번호 설정 모달 자동 열기
+  useEffect(() => {
+    if (isPasswordRecovery) {
+      setAuthModalMode('update-password');
+      setAuthModalOpen(true);
+    }
+  }, [isPasswordRecovery]);
+
+  // 이메일 인증 링크 만료/오류(#error=...) 파라미터 감지 및 안내
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const rawHash = window.location.hash || '';
+    if (!rawHash.includes('error=')) return;
+    const params = new URLSearchParams(rawHash.replace(/^#/, ''));
+    const errorDesc = params.get('error_description') || params.get('error');
+    if (errorDesc) {
+      showToast('이메일 링크가 만료되었거나 이미 사용되었습니다. 로그인 창에서 인증 메일 재발송 또는 비밀번호 재설정을 이용해 주세요.');
+      setAuthModalMode('login');
+      setAuthModalOpen(true);
+      window.history.replaceState(null, '', '#home');
+    }
+  }, []);
 
   const handleSignOut = async () => {
     setMobileMenuOpen(false);
