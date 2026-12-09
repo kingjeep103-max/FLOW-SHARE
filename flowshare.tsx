@@ -2413,18 +2413,6 @@ export default function App() {
               )}
               <span>마이페이지</span>
             </button>
-            <button
-              onClick={navigateToAdmin}
-              className={`px-3.5 py-2 rounded-xl transition-colors flex items-center gap-1.5 ${currentPage === 'admin'
-                ? 'bg-indigo-50 text-indigo-700'
-                : isAdmin
-                  ? 'text-indigo-700 hover:bg-indigo-50/70'
-                  : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
-                }`}
-            >
-              <ShieldCheck className={`w-3.5 h-3.5 ${isAdmin ? 'text-indigo-600' : 'text-slate-400'}`} />
-              <span>관리자</span>
-            </button>
           </nav>
 
           {/* 우측 CTA 및 모바일 햄버거 버튼 */}
@@ -2540,19 +2528,6 @@ export default function App() {
               )}
             </button>
             <button
-              onClick={navigateToAdmin}
-              className={`flex items-center justify-between w-full text-left px-3 py-2.5 rounded-xl text-sm font-semibold ${currentPage === 'admin' ? 'bg-indigo-50 text-indigo-700' : 'text-slate-700'
-                }`}
-            >
-              <span className="flex items-center gap-2">
-                <ShieldCheck className={`w-4 h-4 ${isAdmin ? 'text-indigo-600' : 'text-slate-400'}`} />
-                관리자 페이지
-              </span>
-              <span className="text-[11px] text-slate-400 font-medium">
-                {isAdmin ? 'Admin' : '권한 필요'}
-              </span>
-            </button>
-            <button
               onClick={handleOpenRegister}
               className="w-full mt-2 flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-semibold"
             >
@@ -2616,9 +2591,20 @@ export default function App() {
             <span className="hidden sm:inline text-slate-300">|</span>
             <span className="text-xs">비용 0원 Power Automate Desktop 자동화 공유 플랫폼</span>
           </div>
-          <p className="text-xs text-slate-400">
-            © {new Date().getFullYear()} FlowShare. All rights reserved.
-          </p>
+          <div className="flex items-center gap-3 text-xs text-slate-400">
+            <p>© {new Date().getFullYear()} FlowShare. All rights reserved.</p>
+            <span className="text-slate-300">|</span>
+            <a
+              href="#admin"
+              onClick={(e) => {
+                e.preventDefault();
+                navigateToAdmin();
+              }}
+              className="text-slate-400 hover:text-slate-700 hover:underline transition-colors"
+            >
+              관리자
+            </a>
+          </div>
         </div>
       </footer>
 
