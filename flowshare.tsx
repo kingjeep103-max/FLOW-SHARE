@@ -341,7 +341,8 @@ const CATEGORIES = [
   '웹/크롤링',
   '파일/폴더 정리',
   '이미지 처리',
-  '이메일/메신저'
+  '이메일/메신저',
+  '로컬컴퓨터 자동화'
 ];
 
 const QUICK_HASHTAGS = [
@@ -451,6 +452,7 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState('login'); // 'login' | 'signup'
   const [pendingAction, setPendingAction] = useState(null); // null | 'register'
+  const [viewedMemberProfile, setViewedMemberProfile] = useState(null);
 
   const openAuthModal = (mode = 'login') => {
     setMobileMenuOpen(false);
@@ -771,8 +773,15 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const navigateToMyPage = () => {
+  const navigateToMyPage = (memberProfile = null) => {
     setMobileMenuOpen(false);
+    const isMemberObj =
+      memberProfile && typeof memberProfile === 'object' && 'id' in memberProfile;
+    if (isMemberObj && isAdmin && memberProfile.id !== authUser?.id) {
+      setViewedMemberProfile(memberProfile);
+    } else {
+      setViewedMemberProfile(null);
+    }
     setCurrentPage('mypage');
     if (typeof window !== 'undefined') {
       window.history.replaceState(null, '', '#mypage');
@@ -1101,18 +1110,50 @@ export default function App() {
             onRequireAuth={openAuthModal}
             onGoHome={() => navigateToHome()}
             onFlowsChanged={fetchFlowsFromSupabase}
+            onOpenMemberMyPage={(memberProfile) => navigateToMyPage(memberProfile)}
             showToast={showToast}
           />
         );
 
       case 'mypage': {
-        const savedFlows = flows.filter((f) => likedIds.has(f.id));
-        const myFlows = flows.filter(
-          (f) => userDisplayName && f.author === userDisplayName
+        const isViewingOtherMember = Boolean(
+          viewedMemberProfile && isAdmin && viewedMemberProfile.id !== authUser?.id
         );
-        const joinedDate = authUser?.created_at
-          ? new Date(authUser.created_at).toLocaleDateString('ko-KR')
+        const targetName = isViewingOtherMember
+          ? viewedMemberProfile.nickname?.trim() ||
+            viewedMemberProfile.email?.split('@')[0] ||
+            '회원'
+          : userDisplayName;
+        const targetEmail = isViewingOtherMember
+          ? viewedMemberProfile.email
+          : authUser?.email;
+        const targetRole = isViewingOtherMember
+          ? viewedMemberProfile.role
+          : isAdmin
+            ? 'admin'
+            : 'member';
+        const targetJoinedDate = (
+          isViewingOtherMember ? viewedMemberProfile.created_at : authUser?.created_at
+        )
+          ? new Date(
+              isViewingOtherMember ? viewedMemberProfile.created_at : authUser?.created_at
+            ).toLocaleDateString('ko-KR')
           : '-';
+
+        const savedFlows = flows.filter((f) => likedIds.has(f.id));
+        const myFlows = flows.filter((f) =>
+          isViewingOtherMember
+            ? f.authorId === viewedMemberProfile.id || (targetName && f.author === targetName)
+            : (authUser?.id && f.authorId === authUser.id) ||
+              (userDisplayName && f.author === userDisplayName)
+        );
+        const memberComments = isViewingOtherMember
+          ? flows.flatMap((f) =>
+              (f.comments || [])
+                .filter((c) => c.author === targetName)
+                .map((c) => ({ ...c, flowId: f.id, flowTitle: f.title }))
+            )
+          : [];
 
         return (
           <ProtectedRoute
@@ -1122,109 +1163,144 @@ export default function App() {
             onGoHome={() => navigateToHome()}
           >
             <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14 space-y-8">
+              {/* 관리자 진입 시 상단 안내 바 */}
+              {isAdmin && (
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-indigo-50 border border-indigo-200/80 text-xs sm:text-sm">
+                  <div className="flex items-center gap-2 text-indigo-800 font-semibold">
+                    <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0" />
+                    <span>
+                      {isViewingOtherMember
+                        ? `관리자 열람 모드: ${targetName} (${targetEmail})님의 마이페이지`
+                        : '관리자 계정으로 내 마이페이지를 보고 있습니다.'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={navigateToAdmin}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold transition-colors"
+                  >
+                    ← 관리자 페이지로 돌아가기
+                  </button>
+                </div>
+              )}
+
               {/* 회원 프로필 요약 카드 */}
               <section className="bg-white rounded-3xl border border-slate-200/90 shadow-sm p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
                 <div className="flex items-center gap-4">
                   <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white text-2xl font-extrabold flex items-center justify-center shadow-md shrink-0">
-                    {userDisplayName.slice(0, 1).toUpperCase()}
+                    {targetName.slice(0, 1).toUpperCase()}
                   </div>
                   <div>
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold mb-1.5">
+                    <div
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold mb-1.5 border ${
+                        targetRole === 'admin'
+                          ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                          : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      }`}
+                    >
                       <ShieldCheck className="w-3.5 h-3.5" />
-                      Supabase 인증 회원
+                      {targetRole === 'admin' ? '관리자 (admin)' : 'Supabase 인증 회원'}
                     </div>
                     <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
-                      {userDisplayName}님의 마이페이지
+                      {targetName}님의 마이페이지
                     </h1>
                     <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-                      {authUser?.email} · 가입일 {joinedDate}
+                      {targetEmail} · 가입일 {targetJoinedDate}
                     </p>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <button
-                    onClick={handleOpenRegister}
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm transition-colors"
-                  >
-                    <Plus className="w-4 h-4" />
-                    새 프로세스 등록
-                  </button>
-                  <button
-                    onClick={handleSignOut}
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold transition-colors"
-                  >
-                    <LogOut className="w-4 h-4" />
-                    로그아웃
-                  </button>
-                </div>
-              </section>
-
-              {/* 저장한 프로세스 목록 */}
-              <section className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
-                    <Heart className="w-5 h-5 text-rose-500 fill-rose-500" />
-                    내가 저장한 프로세스 ({savedFlows.length})
-                  </h2>
-                  <button
-                    onClick={() => navigateToExplorer()}
-                    className="text-xs font-semibold text-blue-600 hover:underline"
-                  >
-                    전체 레시피 탐색 →
-                  </button>
-                </div>
-                {savedFlows.length === 0 ? (
-                  <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500">
-                    아직 저장한 프로세스가 없습니다. 마음에 드는 레시피에 하트(♥)를 눌러 보관해 보세요.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                    {savedFlows.map((flow) => (
-                      <div
-                        key={flow.id}
-                        onClick={() => setSelectedFlowId(flow.id)}
-                        className="bg-white rounded-2xl p-5 border border-slate-200 hover:border-blue-300 hover:shadow-md transition-all cursor-pointer flex flex-col justify-between"
-                      >
-                        <div>
-                          <div className="flex items-center justify-between gap-2 mb-2.5">
-                            <span className="px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs font-semibold">
-                              {flow.category}
-                            </span>
-                            <span className="text-xs text-slate-400">{flow.difficulty}</span>
-                          </div>
-                          <h3 className="text-base font-bold text-slate-900 mb-1.5">{flow.title}</h3>
-                          <p className="text-xs text-slate-600 line-clamp-2">{flow.summary}</p>
-                        </div>
-                        <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-                          <span>by {flow.author}</span>
-                          <span className="inline-flex items-center gap-1">
-                            <Copy className="w-3.5 h-3.5" /> {flow.copyCount}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
+                {!isViewingOtherMember && (
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      onClick={handleOpenRegister}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm transition-colors"
+                    >
+                      <Plus className="w-4 h-4" />
+                      새 프로세스 등록
+                    </button>
+                    <button
+                      onClick={handleSignOut}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold transition-colors"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      로그아웃
+                    </button>
                   </div>
                 )}
               </section>
 
-              {/* 내가 등록한 프로세스 목록 */}
+              {/* 저장한 프로세스 목록 (본인 마이페이지 전용) */}
+              {!isViewingOtherMember && (
+                <section className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                      <Heart className="w-5 h-5 text-rose-500 fill-rose-500" />
+                      내가 저장한 프로세스 ({savedFlows.length})
+                    </h2>
+                    <button
+                      onClick={() => navigateToExplorer()}
+                      className="text-xs font-semibold text-blue-600 hover:underline"
+                    >
+                      전체 레시피 탐색 →
+                    </button>
+                  </div>
+                  {savedFlows.length === 0 ? (
+                    <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500">
+                      아직 저장한 프로세스가 없습니다. 마음에 드는 레시피에 하트(♥)를 눌러 보관해 보세요.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                      {savedFlows.map((flow) => (
+                        <div
+                          key={flow.id}
+                          onClick={() => setSelectedFlowId(flow.id)}
+                          className="bg-white rounded-2xl p-5 border border-slate-200 hover:border-blue-300 hover:shadow-md transition-all cursor-pointer flex flex-col justify-between"
+                        >
+                          <div>
+                            <div className="flex items-center justify-between gap-2 mb-2.5">
+                              <span className="px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs font-semibold">
+                                {flow.category}
+                              </span>
+                              <span className="text-xs text-slate-400">{flow.difficulty}</span>
+                            </div>
+                            <h3 className="text-base font-bold text-slate-900 mb-1.5">{flow.title}</h3>
+                            <p className="text-xs text-slate-600 line-clamp-2">{flow.summary}</p>
+                          </div>
+                          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+                            <span>by {flow.author}</span>
+                            <span className="inline-flex items-center gap-1">
+                              <Copy className="w-3.5 h-3.5" /> {flow.copyCount}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* 공유한 프로세스 목록 */}
               <section className="space-y-4">
                 <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
                   <Layers className="w-5 h-5 text-blue-600" />
-                  내가 공유한 프로세스 ({myFlows.length})
+                  {isViewingOtherMember
+                    ? `${targetName}님이 공유한 프로세스 (${myFlows.length})`
+                    : `내가 공유한 프로세스 (${myFlows.length})`}
                 </h2>
                 {myFlows.length === 0 ? (
                   <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center">
                     <p className="text-sm text-slate-600 font-medium">
                       아직 공유한 자동화 프로세스가 없습니다.
                     </p>
-                    <button
-                      onClick={handleOpenRegister}
-                      className="mt-3 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold transition-colors"
-                    >
-                      <Plus className="w-4 h-4" />
-                      첫 자동화 레시피 등록하기
-                    </button>
+                    {!isViewingOtherMember && (
+                      <button
+                        onClick={handleOpenRegister}
+                        className="mt-3 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold transition-colors"
+                      >
+                        <Plus className="w-4 h-4" />
+                        첫 자동화 레시피 등록하기
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -1247,6 +1323,37 @@ export default function App() {
                   </div>
                 )}
               </section>
+
+              {/* 다른 회원 열람 시 작성 댓글 목록 */}
+              {isViewingOtherMember && (
+                <section className="space-y-4">
+                  <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                    <MessageSquare className="w-5 h-5 text-emerald-600" />
+                    {targetName}님이 작성한 댓글 ({memberComments.length})
+                  </h2>
+                  {memberComments.length === 0 ? (
+                    <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">
+                      작성한 댓글이 없습니다.
+                    </div>
+                  ) : (
+                    <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100">
+                      {memberComments.map((c) => (
+                        <div
+                          key={c.id}
+                          onClick={() => setSelectedFlowId(c.flowId)}
+                          className="p-4 hover:bg-slate-50 cursor-pointer transition-colors"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                            <span className="font-bold text-blue-600 truncate">{c.flowTitle}</span>
+                            <span className="text-slate-400 shrink-0">{c.createdAt}</span>
+                          </div>
+                          <p className="text-sm text-slate-700">{c.content}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
             </main>
           </ProtectedRoute>
         );
@@ -2070,9 +2177,17 @@ export default function App() {
                           Power Automate Desktop 무료 설치하기 (Store vs MSI)
                         </h3>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
-                          <div className="bg-white p-4 rounded-xl border border-blue-200 shadow-sm">
+                          <a
+                            href="https://apps.microsoft.com/detail/9nftch6j7fhv?hl=ko-KR&gl=KR"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="group block bg-white p-4 rounded-xl border border-blue-200 hover:border-blue-400 shadow-sm hover:shadow-md transition-all cursor-pointer"
+                          >
                             <div className="flex items-center justify-between mb-1.5">
-                              <span className="font-bold text-slate-900 text-sm">방법 A. Microsoft Store</span>
+                              <span className="font-bold text-slate-900 group-hover:text-blue-600 transition-colors text-sm inline-flex items-center gap-1.5">
+                                방법 A. Microsoft Store
+                                <ExternalLink className="w-3.5 h-3.5 text-blue-500" />
+                              </span>
                               <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-blue-50 text-blue-700">
                                 초보자 권장
                               </span>
@@ -2080,10 +2195,22 @@ export default function App() {
                             <p className="text-xs text-slate-600 leading-relaxed">
                               PC의 Microsoft Store 앱에서 <strong>Power Automate</strong>를 검색해 설치합니다. 관리자 권한이 필요 없고 최신 버전이 자동 업데이트됩니다.
                             </p>
-                          </div>
-                          <div className="bg-white p-4 rounded-xl border border-slate-200">
+                            <span className="mt-2.5 inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 group-hover:underline">
+                              Microsoft Store 페이지로 이동
+                              <ArrowRight className="w-3 h-3" />
+                            </span>
+                          </a>
+                          <a
+                            href="https://learn.microsoft.com/ko-kr/power-automate/desktop-flows/install"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="group block bg-white p-4 rounded-xl border border-slate-200 hover:border-blue-400 shadow-sm hover:shadow-md transition-all cursor-pointer"
+                          >
                             <div className="flex items-center justify-between mb-1.5">
-                              <span className="font-bold text-slate-900 text-sm">방법 B. 공식 설치 파일 (MSI)</span>
+                              <span className="font-bold text-slate-900 group-hover:text-blue-600 transition-colors text-sm inline-flex items-center gap-1.5">
+                                방법 B. 공식 설치 파일 (MSI)
+                                <ExternalLink className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-500 transition-colors" />
+                              </span>
                               <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-slate-100 text-slate-600">
                                 사내 PC용
                               </span>
@@ -2091,7 +2218,11 @@ export default function App() {
                             <p className="text-xs text-slate-600 leading-relaxed">
                               사내 보안 정책으로 Store 접속이 제한된 경우 Microsoft 공식 페이지에서 <code className="text-[11px] bg-slate-100 px-1 rounded">Setup.Microsoft.PowerAutomate.exe</code>를 받아 설치합니다.
                             </p>
-                          </div>
+                            <span className="mt-2.5 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 group-hover:text-blue-600 group-hover:underline transition-colors">
+                              Microsoft 공식 설치 페이지로 이동
+                              <ArrowRight className="w-3 h-3" />
+                            </span>
+                          </a>
                         </div>
                         <div className="flex items-start gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200/80 rounded-xl p-3">
                           <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
@@ -2399,20 +2530,6 @@ export default function App() {
                 Coming Soon
               </span>
             </button>
-            <button
-              onClick={navigateToMyPage}
-              className={`px-3.5 py-2 rounded-xl transition-colors flex items-center gap-1.5 ${currentPage === 'mypage'
-                ? 'bg-blue-50 text-blue-700'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                }`}
-            >
-              {isAuthenticated ? (
-                <User className="w-3.5 h-3.5 text-blue-600" />
-              ) : (
-                <Lock className="w-3.5 h-3.5 text-slate-400" />
-              )}
-              <span>마이페이지</span>
-            </button>
           </nav>
 
           {/* 우측 CTA 및 모바일 햄버거 버튼 */}
@@ -2459,13 +2576,6 @@ export default function App() {
               )
             )}
             <button
-              onClick={handleOpenRegister}
-              className="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm transition-all active:scale-[0.98]"
-            >
-              <Plus className="w-4 h-4" />
-              프로세스 등록
-            </button>
-            <button
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               className="md:hidden p-2 rounded-xl text-slate-600 hover:bg-slate-100"
               aria-label="메뉴 열기"
@@ -2509,30 +2619,6 @@ export default function App() {
               <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-indigo-50 text-indigo-600 border border-indigo-200">
                 Coming Soon
               </span>
-            </button>
-            <button
-              onClick={navigateToMyPage}
-              className={`flex items-center justify-between w-full text-left px-3 py-2.5 rounded-xl text-sm font-semibold ${currentPage === 'mypage' ? 'bg-blue-50 text-blue-700' : 'text-slate-700'
-                }`}
-            >
-              <span className="flex items-center gap-2">
-                {isAuthenticated ? (
-                  <User className="w-4 h-4 text-blue-600" />
-                ) : (
-                  <Lock className="w-4 h-4 text-slate-400" />
-                )}
-                마이페이지
-              </span>
-              {!isAuthenticated && (
-                <span className="text-[11px] text-slate-400 font-medium">로그인 필요</span>
-              )}
-            </button>
-            <button
-              onClick={handleOpenRegister}
-              className="w-full mt-2 flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-semibold"
-            >
-              <Plus className="w-4 h-4" />
-              프로세스 등록
             </button>
             {!isAuthLoading && (
               <div className="pt-2 mt-2 border-t border-slate-100">

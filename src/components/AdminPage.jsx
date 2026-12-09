@@ -31,7 +31,8 @@ const ADMIN_CATEGORIES = [
   '웹/크롤링',
   '파일/폴더 정리',
   '이미지 처리',
-  '이메일/메신저'
+  '이메일/메신저',
+  '로컬컴퓨터 자동화'
 ];
 
 const EMPTY_FLOW_FORM = {
@@ -53,6 +54,7 @@ export default function AdminPage({
   onRequireAuth,
   onGoHome,
   onFlowsChanged,
+  onOpenMemberMyPage,
   showToast
 }) {
   const { user, isAdmin, isProfileLoading, displayName, refreshProfile } = useAuth();
@@ -750,14 +752,24 @@ export default function AdminPage({
                       </tr>
                     ) : (
                       filteredProfiles.map((p) => (
-                        <tr key={p.id} className="hover:bg-slate-50/70">
-                          <td className="py-3.5 px-4 font-bold text-slate-900">
-                            {p.nickname || '미설정'}
-                            {p.id === user?.id && (
-                              <span className="ml-2 px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-bold">
-                                나
+                        <tr
+                          key={p.id}
+                          onClick={() => onOpenMemberMyPage?.(p)}
+                          className="hover:bg-blue-50/50 transition-colors cursor-pointer group"
+                          title={`${p.nickname || p.email}님의 마이페이지로 이동`}
+                        >
+                          <td className="py-3.5 px-4 font-bold text-slate-900 group-hover:text-blue-700 transition-colors">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span>{p.nickname || '미설정'}</span>
+                              {p.id === user?.id && (
+                                <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-bold">
+                                  나
+                                </span>
+                              )}
+                              <span className="text-[11px] font-semibold text-blue-500 opacity-0 group-hover:opacity-100 transition-opacity">
+                                마이페이지 →
                               </span>
-                            )}
+                            </span>
                           </td>
                           <td className="py-3.5 px-4 text-xs text-slate-600">{p.email}</td>
                           <td className="py-3.5 px-4 text-xs text-slate-500">
@@ -777,8 +789,11 @@ export default function AdminPage({
                           <td className="py-3.5 px-4 text-right">
                             <button
                               type="button"
-                              onClick={() => handleToggleUserRole(p)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleUserRole(p);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700"
                             >
                               <UserCog className="w-3.5 h-3.5" />
                               {p.role === 'admin' ? '일반 회원으로 전환' : '관리자로 승격'}
